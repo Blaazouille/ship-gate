@@ -139,20 +139,33 @@ class Code(Case):
         self.commit({"app.py": "# " + "padding " * 140_000 + "\n" + UNSAFE.format("")})
         self.blocked(gate.check_code, "code:python.requests.security.disabled-cert-validation")
 
+    def unread(self, kind, message):
+        """What check_code says of slow.py when the scanner reports this error on it, as opengrep 2.2.0 words it."""
+        real = gate.run
+
+        def scanner(cmd, *args, **kw):
+            if not str(cmd[0]).endswith("opengrep"):
+                return real(cmd, *args, **kw)
+            slow = Path(cmd[-1]) / "slow.py"
+            errors = [{"type": kind, "message": message.format(slow), "path": str(slow)}] if slow.exists() else []
+            return json.dumps({"results": [], "errors": errors, "paths": {"scanned": ["x"]}})
+        with mock.patch.object(gate, "run", scanner):
+            return [f[:2] for f in gate.check_code(self.repo())]
+
     def test_file_too_slow_to_scan(self):
-        self.commit({"slow.py": UNSAFE.format("") * 200})
-        with mock.patch.object(gate, "SCAN_SECONDS", 0.001):
-            self.blocked(gate.check_code, "code:unread")
+        self.commit({"slow.py": "x = 1\n"})
+        self.assertEqual(self.unread("Timeout", "Timeout when running a.rule on {}:"), [[True, "code:unread"]])
+        self.assertEqual(self.unread("Other syntax error", "Other syntax error at line {}:1:\n "
+                                     "Memprof_limits.Limit_reached: token set"), [[True, "code:unread"]])
+        self.assertEqual(self.unread("Syntax error", "Syntax error at line {}:1"), [[False, "code:unread"]])
 
     def test_slow_file_blocks_only_when_it_changes(self):
-        self.commit({"slow.py": UNSAFE.format("") * 200})
+        self.commit({"slow.py": "x = 1\n"})
         self.git("branch", "-f", "main")
         self.commit({"notes.md": "Hello.\n"})
-        with mock.patch.object(gate, "SCAN_SECONDS", 0.001):
-            self.assertFalse([f for f in gate.check_code(self.repo()) if "slow.py" in f[2]])
-        self.commit({"slow.py": UNSAFE.format("") * 201})
-        with mock.patch.object(gate, "SCAN_SECONDS", 0.001):
-            self.blocked(gate.check_code, "code:unread")
+        self.assertEqual(self.unread("Timeout", "Timeout when running a.rule on {}:"), [])
+        self.commit({"slow.py": "x = 2\n"})
+        self.assertEqual(self.unread("Timeout", "Timeout when running a.rule on {}:"), [[True, "code:unread"]])
 
     def test_doubt_goes_to_the_reviewer(self):
         self.commit({"app.py": "import subprocess\n\n\ndef go(x):\n    subprocess.run(x, shell=True)\n"})
