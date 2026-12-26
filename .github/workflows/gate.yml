@@ -1,0 +1,92 @@
+# Judges a pull request to the default branch. Its two checks, "scan" and "check", are the ones to require.
+name: gate
+
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: Commands that install the project and prove that it works
+        type: string
+        required: true
+      python:
+        description: Python version, if the project needs one
+        type: string
+        default: ""
+      node:
+        description: Node version, if the project needs one
+        type: string
+        default: ""
+      review-url:
+        description: Address of any provider that speaks the OpenAI chat completions format
+        type: string
+        required: true
+      review-model:
+        description: Model that reviews, ideally from another provider than the author
+        type: string
+        required: true
+      allow:
+        description: Finding ids accepted by Jason
+        type: string
+        default: ""
+    secrets:
+      review-key:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Never runs the project's code, so it may hold the review key.
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      # The same check names on the same commit would otherwise count for the real pull request.
+      - name: Refuse anything but a pull request to the default branch
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET: ${{ github.base_ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: test "$EVENT" = pull_request && test "$TARGET" = "$DEFAULT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Blaazouille/ship-gate # written out: empty would mean the project, and its own gate.py
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+      - run: gate/tools.sh gate/.tools
+      # HEAD is GitHub's trial merge: its first parent is the default branch as it is now.
+      - name: Judge the change
+        env:
+          ALLOW: ${{ inputs.allow }}
+          REVIEW_URL: ${{ inputs.review-url }}
+          REVIEW_MODEL: ${{ inputs.review-model }}
+          REVIEW_KEY: ${{ secrets.review-key }}
+        run: python3 gate/gate.py --repo project --base HEAD^1 --allow "$ALLOW"
+
+  # Runs the project's code, so it holds nothing worth stealing.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: inputs.python != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python }}
+      - if: inputs.node != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node }}
+          package-manager-cache: false
+      - name: Run the project's own check
+        env:
+          CHECK: ${{ inputs.check }}
+        run: bash -euo pipefail -c "$CHECK"
