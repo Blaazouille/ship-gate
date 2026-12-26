@@ -139,6 +139,21 @@ class Code(Case):
         self.commit({"app.py": "# " + "padding " * 140_000 + "\n" + UNSAFE.format("")})
         self.blocked(gate.check_code, "code:python.requests.security.disabled-cert-validation")
 
+    def test_file_too_slow_to_scan(self):
+        self.commit({"slow.py": UNSAFE.format("") * 200})
+        with mock.patch.object(gate, "SCAN_SECONDS", 0.001):
+            self.blocked(gate.check_code, "code:unread")
+
+    def test_slow_file_blocks_only_when_it_changes(self):
+        self.commit({"slow.py": UNSAFE.format("") * 200})
+        self.git("branch", "-f", "main")
+        self.commit({"notes.md": "Hello.\n"})
+        with mock.patch.object(gate, "SCAN_SECONDS", 0.001):
+            self.assertFalse([f for f in gate.check_code(self.repo()) if "slow.py" in f[2]])
+        self.commit({"slow.py": UNSAFE.format("") * 201})
+        with mock.patch.object(gate, "SCAN_SECONDS", 0.001):
+            self.blocked(gate.check_code, "code:unread")
+
     def test_doubt_goes_to_the_reviewer(self):
         self.commit({"app.py": "import subprocess\n\n\ndef go(x):\n    subprocess.run(x, shell=True)\n"})
         found = list(gate.check_code(self.repo()))
@@ -148,6 +163,25 @@ class Code(Case):
     def test_ordinary_change_passes(self):
         self.commit({"app.py": "def one():\n    return 2 - 1\n"})
         self.passes(gate.check_code)
+
+    def test_source_file_git_takes_for_binary(self):
+        self.commit({"app.py": START["app.py"] + "# \0\nleak()\n"})
+        self.blocked(gate.check_hidden_text, "hidden:app.py")
+
+    def test_binary_nobody_can_review(self):
+        self.commit({"tool.wasm": b"\0asm\1"})
+        self.git("branch", "-f", "main")
+        self.commit({"tool.wasm": b"\0asm\2"})
+        self.blocked(gate.check_hidden_text, "hidden:tool.wasm")
+
+    def test_images_and_fonts_pass(self):
+        noise = b"\0" + "\u202e\U000e0041".encode()
+        self.commit({"a.png": b"\x89PNG" + noise, "fonts/b.WOFF2": b"wOF2" + noise})
+        self.passes(gate.check_hidden_text)
+
+    def test_text_named_like_an_image(self):
+        self.commit({"a.png": "x = 1 # \u202e\n"})
+        self.blocked(gate.check_hidden_text, "hidden:a.png")
 
     def test_invisible_characters(self):
         self.commit({"app.py": "ok = 1  # \u202e txet\n"})

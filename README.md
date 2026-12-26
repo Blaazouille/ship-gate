@@ -15,8 +15,8 @@ included.
 |---|---|
 | secrets | a key or password in any commit, even if a later commit removes it; a `.env` or key file |
 | dependencies | a version with a known vulnerability |
-| code | a pattern known to be unsafe, such as disabled certificate checks |
-| hidden text | invisible characters that disguise what a line does |
+| code | a pattern known to be unsafe, such as disabled certificate checks; a file too slow or too large to scan |
+| hidden text | invisible characters that disguise what a line does; a binary file other than an image, font, PDF, sound or video |
 | tests | fewer tests than before, or a disabled test |
 | review | a harm that a second model can trace in the code: missing access control, leaked personal data, a broken project rule |
 | check | the project's own command fails |

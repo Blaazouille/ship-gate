@@ -26,13 +26,17 @@ TOOLS = Path(os.environ.get("SHIP_GATE_TOOLS", HERE / ".tools"))
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 RULES = """bash csharp dockerfile generic go html java javascript json kotlin php python ruby rust
 typescript yaml problem-based-packs package_managers""".split()
-MAX_PROMPT = 600_000  # characters, about 150k tokens
+MAX_PROMPT = 600_000  # characters, about 270k tokens of code
+SCAN_SECONDS = 60  # for one rule on one file. The scanner's own 5 seconds is short on a busy machine.
+# Failures to understand a file's syntax, or to follow every path in it: common in sound code, so the reviewer settles them.
+PARTLY_READ = re.compile(r"syntax error|lexical error|partialparsing|fixpoint", re.I)
 
 SECRET_FILE = re.compile(
     r"(^|/)(\.(env|dev\.vars)(\.(?!example$|sample$|template$)[^/]+)?|id_(rsa|dsa|ecdsa|ed25519)"
     r"|[^/]+\.(pem|key|p12|pfx|jks|keystore))$", re.I)
 # Bidirectional controls and invisible tag characters: what a reader sees is not what runs.
 HIDDEN = re.compile("[\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
+MEDIA = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|[ot]tf|eot|pdf|mp[34]|webm|ogg|wav)$", re.I)
 
 # extension: (which files hold tests, one test, a disabled test)
 _JS = (r"\.(test|spec)\.|(^|/)(__tests__|tests?)/",
@@ -177,7 +181,8 @@ def check_code(repo):
 
     def find(root):
         out = run([TOOLS / "bin/opengrep", "scan", "--json", "--quiet", "--disable-nosem", "--no-git-ignore",
-                   "--x-ignore-semgrepignore-files", "--no-exclude-minified-files", "--max-target-bytes", "0", *rules, root], ok=(0, 1))
+                   "--x-ignore-semgrepignore-files", "--no-exclude-minified-files", "--max-target-bytes", "0",
+                   "--timeout", SCAN_SECONDS, "--timeout-threshold", "0", *rules, root], ok=(0, 1))
         report = parse(out, "opengrep")
         if files(root) and not report["paths"]["scanned"]:
             raise Broken("opengrep scanned no file")
@@ -193,16 +198,27 @@ def check_code(repo):
             line = Path(r["path"]).read_text(errors="replace").split("\n")[r["start"]["line"] - 1].strip()
             message = " ".join(extra["message"].split())[:300]
             yield (rule, line), sure, f"code:{rule}:{path}", f"{path}:{r['start']['line']} {message}"
+        unread = {}
         for e in report["errors"]:
-            text = " ".join(str(e.get("message", e)).split())[:200].replace(str(root) + "/", "")
-            yield ("error", text), False, "code:unread", f"The scanner could not fully read a file: {text}"
+            text = " ".join(str(e.get("message", e)).split()).replace(str(root) + "/", "")[:200]
+            # Out of time or memory: a file can be written to cause that, and hide the rest of its content.
+            gave_up = "Limit_reached" in text or not PARTLY_READ.search(str(e.get("type")))
+            unread.setdefault((str(e.get("path")), gave_up), text)
+        for (path, gave_up), text in unread.items():
+            content = Path(path).read_bytes() if Path(path).is_file() else b""  # a changed file is reported again
+            yield (os.path.relpath(path, root), content, gave_up), gave_up, "code:unread", f"The scanner could not fully read a file: {text}"
     yield from added(find, repo)
 
 
 def check_hidden_text(repo):
     def find(root):
         for path, p in files(root).items():
-            for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
+            data = p.read_bytes()
+            if b"\0" in data:  # git shows no diff for these, so the reviewer would not see them
+                if not MEDIA.search(path):
+                    yield (path, data), True, f"hidden:{path}", f"{path}: a binary file that nobody can review."
+                continue
+            for n, line in enumerate(data.decode(errors="replace").splitlines(), 1):
                 if HIDDEN.search(line):
                     yield line, True, f"hidden:{path}", f"{path}:{n} invisible characters hide what this line does."
     yield from added(find, repo)
