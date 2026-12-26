@@ -36,7 +36,7 @@ permissions:
   contents: read
 jobs:
   gate:
-    uses: Blaazouille/ship-gate/.github/workflows/gate.yml@main
+    uses: Blaazouille/ship-gate/.github/workflows/gate.yml@<commit id>
     with:
       python: "3.12"
       check: |
@@ -60,7 +60,21 @@ permissions:
   contents: read
 jobs:
   weekly:
-    uses: Blaazouille/ship-gate/.github/workflows/weekly.yml@main
+    uses: Blaazouille/ship-gate/.github/workflows/weekly.yml@<commit id>
+```
+
+Use the full id of the latest commit here, so that a change to this repository reaches a project only through a
+pull request there.
+
+The review key goes in an environment named `review` that only pull request runs can use. In a private
+repository this needs GitHub Pro. With `R` set to `owner/project`:
+
+```bash
+gh api -X PUT "repos/$R/environments/review" \
+  -F "deployment_branch_policy[protected_branches]=false" \
+  -F "deployment_branch_policy[custom_branch_policies]=true"
+gh api -X POST "repos/$R/environments/review/deployment-branch-policies" -f name='refs/pull/*/merge'
+gh secret set REVIEW_KEY -R "$R" --env review
 ```
 
 Then require the checks `gate / scan` and `gate / check` on `main`, from the GitHub Actions app only.
@@ -79,6 +93,8 @@ file. Agents' accounts must not have GitHub's `workflow` permission, so only Jas
   anyone who can push can change them, and could point the review at a server that always approves.
 - The change is read from a bare copy of the repository. Its own ignore files, scanner settings, Git
   attributes and "ignore this line" comments have no effect.
+- The review key is out of reach of a workflow started by pushing a branch: its environment accepts pull
+  request runs only.
 - The job that holds the review key never runs the project's code. The job that runs the code holds no key.
 - The reviewer reads the project's rules as they were before the change.
 - The gate refuses to run for anything but a pull request to the default branch, because a pass obtained
@@ -91,7 +107,7 @@ file. Agents' accounts must not have GitHub's `workflow` permission, so only Jas
 - Not covered yet, planned with the first online app: calling every route without a login and as another
   user, measured response times and bundle size, and a probe after deployment.
 - GitHub gives no review key to a pull request from a fork, so it is blocked. Dependabot reads its own list of
-  secrets: add `REVIEW_KEY` there too.
+  secrets, which only its own runs can read: add `REVIEW_KEY` there too.
 
 ## Run it here
 

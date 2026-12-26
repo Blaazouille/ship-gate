@@ -39,6 +39,8 @@ jobs:
   # Never runs the project's code, so it may hold the review key.
   scan:
     runs-on: ubuntu-24.04
+    # Lets the project keep the key where only pull request runs can read it.
+    environment: review
     timeout-minutes: 25
     steps:
       # The same check names on the same commit would otherwise count for the real pull request.
