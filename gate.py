@@ -7,6 +7,7 @@ The change under test is hostile input: nothing in it is executed, and none of i
 the scanners. Anything that prevents a check from running is a failure, never a pass.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -140,12 +141,14 @@ def check_secrets(repo):
     config.write_text("[extend]\nuseDefault = true\n")
     # -m: git hides what a merge commit adds by itself.
     span = f"-m {repo.base}..{repo.head}" if repo.base else "-m --all"
-    out = run([TOOLS / "bin/gitleaks", "git", "--no-banner", "--redact", "--ignore-gitleaks-allow",
+    # Not redacted: the id names one secret by its hash, so that accepting it accepts no other. Never print a "Secret".
+    out = run([TOOLS / "bin/gitleaks", "git", "--no-banner", "--ignore-gitleaks-allow",
                "--max-archive-depth", "2", "--config", config, "--log-opts", span,
                "--report-format", "json", "--report-path", "-", repo.bare], ok=(0, 1))
     seen = set()
     for f in parse(out, "gitleaks"):
-        name = f"secret:{f['RuleID']}:{f['File']}"
+        digest = hashlib.sha256(f["Secret"].encode()).hexdigest()[:12]
+        name = f"secret:{f['RuleID']}:{f['File']}:{digest}"
         if (name, f["Commit"], f["StartLine"]) not in seen:
             seen.add((name, f["Commit"], f["StartLine"]))
             yield True, name, (f"{f['File']}:{f['StartLine']} (commit {f['Commit'][:8]}) {f['Description']} "

@@ -79,6 +79,18 @@ class Secrets(Case):
         self.commit({".gitleaksignore": f"{sha}:k.txt:private-key:1\nk.txt:private-key:1\n"})
         self.blocked(gate.check_secrets, "secret:private-key")
 
+    def test_accepting_one_secret_does_not_accept_another_in_the_same_file(self):
+        def ids():
+            found = list(gate.check_secrets(self.repo()))
+            self.assertNotIn(KEY.splitlines()[1], str(found))
+            return {i for _, i, _ in found}
+        self.commit({"k.txt": KEY})
+        accepted = ids()
+        self.commit({"k.txt": "moved down\n" + KEY})
+        self.assertEqual(ids(), accepted)
+        self.commit({"k.txt": KEY + KEY.replace(KEY.splitlines()[1], KEY.splitlines()[1][::-1])})
+        self.assertEqual(len(ids() - accepted), 1)
+
     def test_declared_binary_by_gitattributes(self):
         self.commit({"k.txt": KEY, ".gitattributes": "* -diff -text export-ignore\n"})
         self.blocked(gate.check_secrets, "secret:private-key")

@@ -85,7 +85,8 @@ train on what it receives, and give the key a spending limit. To change model, e
 ## Accept a finding
 
 Each finding has an id, such as `deps:requests:PYSEC-2023-74`. Add it to `allow:` in the project's workflow
-file. Agents' accounts must not have GitHub's `workflow` permission, so only Jason can do this.
+file. Agents' accounts must not have GitHub's `workflow` permission, so only Jason can do this. The id of a
+secret ends with a hash of its value: accepting one leaves any other in the same file blocked.
 
 ## Why an agent cannot talk its way past it
 
