@@ -1,0 +1,55 @@
+# Merges what passed the gate and is not reserved for Jason, and posts the check "may merge without Jason".
+# It holds a token that can write to the project, so it never checks out the project or runs its code.
+name: merge
+
+on:
+  workflow_call:
+    inputs:
+      reserved:
+        description: Paths only Jason may change, one per line, added to the common list. A folder ends with /, and " # " starts the reason
+        type: string
+        default: ""
+      safety-tests:
+        description: Tests that may gain lines but not lose any without Jason, in the same form
+        type: string
+        default: ""
+      required-checks:
+        description: Names of the checks that must pass besides the gate, one per line
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: ship-gate-merge
+    permissions:
+      checks: write
+      contents: write
+      pull-requests: write
+    steps:
+      # Any other event could take the reserved list from the branch under test instead of the default branch.
+      - name: Refuse anything but the end of a gate run
+        env:
+          EVENT: ${{ github.event_name }}
+        run: test "$EVENT" = workflow_run
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Blaazouille/ship-gate # written out: empty would mean the project, and its own auto_merge.ts
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Merge what nobody has to look at
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESERVED: ${{ inputs.reserved }}
+          SAFETY_TESTS: ${{ inputs.safety-tests }}
+          REQUIRED_CHECKS: ${{ inputs.required-checks }}
+        run: node gate/auto_merge.ts
