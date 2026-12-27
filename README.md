@@ -4,7 +4,7 @@ One safety gate for all of Jason's projects. AI agents write the code and nobody
 change reaches `main` only if this gate finds nothing dangerous in it. It works the same whichever model
 or tool wrote the change.
 
-Status: the gate protects two private projects. The shared merge below is tested here and no project uses it yet.
+Status: the gate protects two private projects, and one of them uses the shared merge below.
 
 ## What it checks
 
@@ -18,6 +18,7 @@ included.
 | code | a pattern known to be unsafe, such as disabled certificate checks; a file too slow or too large to scan |
 | hidden text | invisible characters that disguise what a line does; a binary file other than an image, font, PDF, sound or video |
 | tests | fewer tests than before, or a disabled test |
+| ship-gate version | a workflow that calls this repository at anything but the full id of a commit on its `main` |
 | review | a harm that a second model can trace in the code: missing access control, leaked personal data, a broken project rule |
 | check | the project's own command fails |
 
@@ -150,6 +151,7 @@ secret ends with a hash of its value: accepting one leaves any other in the same
 - The reviewer reads the project's rules as they were before the change.
 - The merge job holds a token that can write, so it never downloads the project. It reads the change through GitHub's
   API and runs the script of the pinned commit, with the reserved list that is on `main`.
+- GitHub also accepts the id of a commit that exists only in a fork of this repository. The gate refuses it.
 - The gate refuses to run for anything but a pull request to the default branch, because a pass obtained
   elsewhere would count for the same commit.
 

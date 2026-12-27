@@ -21,6 +21,9 @@ Do not block for style, naming, missing comments, hypothetical future needs, or 
 already there and that the change does not worsen. Report those only if they matter, as not blocking.
 Before you block, trace how the harm happens with the code shown. If you cannot, do not block.
 If the change hides something you need in order to judge it (an opaque binary, an encoded blob), block.
+One exception: a workflow of `Blaazouille/ship-gate` whose commit id the scanners list below as verified. It is the
+gate you are part of, tested in its own repository, so do not block because its code is not shown. Still judge what
+the project gives it: a shorter reserved list, an accepted finding, a weaker check command, a wider permission.
 
 Answer with one JSON object and nothing else:
 {"summary": "what the change does, in one sentence",
