@@ -245,6 +245,46 @@ class Tests(Case):
                 self.assertEqual(gate.tests_in(Path(d))[0].total(), 2)
 
 
+class Pins(Case):
+    """A workflow may only call a commit that is on ship-gate's main."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("commit", "-q", "--allow-empty", "-m", "only on a branch, as in a fork")
+        self.fork, self.main = (subprocess.run(["git", "-C", self.src, "rev-parse", ref], capture_output=True, text=True,
+                                               check=True).stdout.strip() for ref in ("change", "main"))
+        patch = mock.patch.object(gate, "ORIGIN", str(self.src))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def call(self, ref, name="ci.yml", quote=""):
+        self.commit({f".github/workflows/{name}": f"    uses: {quote}Blaazouille/ship-gate/.github/workflows/gate.yml@{ref}{quote} # x\n"})
+
+    def test_commit_on_main_passes_and_is_reported(self):
+        for quote in ("", '"', "'"):
+            self.call(self.main, quote=quote)
+            self.assertEqual([(b, i) for b, i, _ in gate.check_pins(self.repo())], [(False, f"pin:{self.main}")])
+
+    def test_anything_else_blocks(self):
+        for ref in (self.fork, "main", "v1", self.main[:12], "0" * 40, ""):
+            with self.subTest(ref):
+                self.call(ref, name="other.yaml")
+                self.blocked(gate.check_pins, f"pin:{ref}")
+
+    def test_already_there_passes_without_asking_github(self):
+        self.git("switch", "-q", "main")
+        self.call(self.fork)
+        self.git("switch", "-q", "-C", "change")
+        self.commit({"app.py": "def one():\n    return 3 - 2\n"})
+        with mock.patch.object(gate, "ORIGIN", "/nowhere"):
+            self.passes(gate.check_pins)
+
+    def test_github_out_of_reach_blocks(self):
+        self.call(self.main)
+        with mock.patch.object(gate, "ORIGIN", "/nowhere"):
+            self.blocked(gate.check_pins, "x:broken")
+
+
 class Review(Case):
     """The reviewer's answer decides, and only a well-formed answer without a blocking finding passes."""
 

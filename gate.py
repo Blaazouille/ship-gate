@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
 TOOLS = Path(os.environ.get("SHIP_GATE_TOOLS", HERE / ".tools"))
+ORIGIN = "https://github.com/Blaazouille/ship-gate"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 RULES = """bash csharp dockerfile generic go html java javascript json kotlin php python ruby rust
 typescript yaml problem-based-packs package_managers""".split()
@@ -38,6 +39,9 @@ SECRET_FILE = re.compile(
 # Bidirectional controls and invisible tag characters: what a reader sees is not what runs.
 HIDDEN = re.compile("[\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
 MEDIA = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|[ot]tf|eot|pdf|mp[34]|webm|ogg|wav)$", re.I)
+
+# How a workflow calls ship-gate, and at which version.
+PIN = re.compile(r"Blaazouille/ship-gate(?:/[^@\s]*)?@([^\s'\"#]*)", re.I)
 
 # extension: (which files hold tests, one test, a disabled test)
 _JS = (r"\.(test|spec)\.|(^|/)(__tests__|tests?)/",
@@ -254,6 +258,27 @@ def check_tests(repo):
         yield True, "tests:disabled", f"{what}: this change disables a test."
 
 
+def check_pins(repo):
+    """GitHub runs a commit of any fork as if it were in this repository: only those on main were tested and merged."""
+    def find(root):
+        for path, p in files(root).items():
+            if re.match(r"\.github/.*\.ya?ml$", path, re.I):
+                for ref in PIN.findall(p.read_text(errors="replace")):
+                    yield (path, ref), ref
+    refs = sorted({ref for ref, in added(find, repo)})
+    if not refs:
+        return
+    copy = repo.tmp / "ship-gate.git"
+    run(["git", "init", "-q", "--bare", copy])
+    run(["git", "-C", copy, "fetch", "-q", "--filter=tree:0", ORIGIN, "+refs/heads/main:refs/heads/main"])
+    merged = set(run(["git", "-C", copy, "rev-list", "main"]).decode().split())
+    for ref in refs:
+        if ref in merged:
+            yield False, f"pin:{ref}", f"ship-gate {ref} is a commit of ship-gate's main: verified, not a doubt."
+        else:
+            yield True, f"pin:{ref[:60]}", "This version of ship-gate is not the full id of a commit on its main branch."
+
+
 # --- Review by a model ---------------------------------------------------------------------------
 
 def build_prompt(repo, leads):
@@ -356,7 +381,7 @@ def main():
         except (Broken, ValueError) as exc:
             sys.exit(f"ship-gate could not read the repository: {exc}")
         checks = {"secrets": check_secrets, "dependencies": check_dependencies, "code": check_code,
-                  "hidden text": check_hidden_text, "tests": check_tests}
+                  "hidden text": check_hidden_text, "tests": check_tests, "ship-gate version": check_pins}
         with ThreadPoolExecutor() as pool:
             running = {name: pool.submit(collect, name, check(repo)) for name, check in checks.items()}
         results, leads = {}, []
