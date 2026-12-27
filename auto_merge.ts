@@ -1,4 +1,4 @@
-// Merges the pull requests that passed the gate and touch nothing reserved for Jason, and marks the others with a red
+// Merges the pull requests that passed the gate and touch nothing reserved for Jason, and leaves the others waiting on a
 // check that GitHub requires. Run by .github/workflows/merge.yml with a token that can write to the project, so it
 // never loads a file of the project: it only reads what the GitHub API says about the change.
 // By hand: GH_REPO=owner/project RESERVED=... node auto_merge.ts --dry-run (needs gh and Node 24, no package).
@@ -30,7 +30,7 @@ export type Project = { reserved: Rule[]; safetyTests: Rule[]; checks: string[] 
 
 /** A missing one blocks the merge, so a renamed job cannot drop out unseen. Commit statuses are ignored: anyone who can push could post them. */
 export const GATE = ["gate / scan", "gate / check"];
-/** Red with the reasons, or green just before the merge. Required by the ruleset, so an agent cannot merge what waits for Jason. */
+/** In progress with the reasons while a change waits for Jason, or green just before the merge. Required by the ruleset, so an agent cannot merge what waits for Jason. */
 export const NO_JASON = "may merge without Jason";
 export const MAX_FILES = 100;
 
@@ -174,13 +174,13 @@ type Details = {
 };
 const REPO = "repos/{owner}/{repo}";
 
-const load = async (gh: Gh, number: number): Promise<{ sha: string; branch: string; pr: Pr }> => {
+const load = async (gh: Gh, number: number): Promise<{ sha: string; branch: string; open?: number; pr: Pr }> => {
 	const fields = "title,body,isDraft,isCrossRepository,headRefName,headRefOid,labels";
 	const p: Details = JSON.parse(await gh(["pr", "view", String(number), "--json", fields]));
 	const sha = p.headRefOid;
 	// The files of this commit, not of the pull request: its branch can move while this runs.
 	const compare: { files: File[]; behind_by: number } = JSON.parse(await gh(["api", `${REPO}/compare/main...${sha}?per_page=1`]));
-	const runs: { total_count: number; check_runs: { name: string; conclusion: string | null; app: { slug: string } | null }[] } = JSON.parse(
+	const runs: { total_count: number; check_runs: { id: number; name: string; status: string; conclusion: string | null; app: { slug: string } | null }[] } = JSON.parse(
 		await gh(["api", `${REPO}/commits/${sha}/check-runs?per_page=100`]),
 	);
 	if (runs.total_count > runs.check_runs.length) throw new Error("too many checks to read them all");
@@ -201,7 +201,8 @@ const load = async (gh: Gh, number: number): Promise<{ sha: string; branch: stri
 		files: compare.files,
 		checks: runs.check_runs.map((c) => [c.name, c.app?.slug === "github-actions" ? c.conclusion : "forged"]),
 	};
-	return { sha, branch: p.headRefName, pr };
+	const open = runs.check_runs.find((c) => c.name === NO_JASON && c.app?.slug === "github-actions" && c.status !== "completed")?.id;
+	return { sha, branch: p.headRefName, open, pr };
 };
 
 /** A path that is misspelled, or whose file has moved, would protect nothing without anyone noticing. */
@@ -228,16 +229,19 @@ export const run = async (
 	);
 	const stale = await notOnMain(gh, project);
 	let ok = true;
-	const verdict = (sha: string, reasons: string[]) => {
+	/**
+	 * GitHub blocks the merge while a required check is in progress, as it does when it failed, but shows it as waiting.
+	 * `open` is a check left in progress earlier: it is updated, because a second one would leave it waiting forever.
+	 */
+	const verdict = (sha: string, state: "success" | "failure" | "waiting", reasons: string[], open?: number) => {
 		const values = {
-			name: NO_JASON,
-			head_sha: sha,
-			status: "completed",
-			conclusion: reasons.length ? "failure" : "success",
-			"output[title]": reasons.length ? "Not without Jason" : "Nothing reserved for Jason",
+			...(open ? {} : { name: NO_JASON, head_sha: sha }),
+			...(state === "waiting" ? { status: "in_progress" } : { status: "completed", conclusion: state }),
+			"output[title]": { success: "Nothing reserved for Jason", failure: "Not merged", waiting: "Waiting for Jason" }[state],
 			"output[summary]": reasons.map((r) => `- ${r}`).join("\n") || "The list is in this project's merge workflow and in ship-gate.",
 		};
-		return gh(["api", `${REPO}/check-runs`, ...Object.entries(values).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
+		const target = open ? ["-X", "PATCH", `${REPO}/check-runs/${open}`] : [`${REPO}/check-runs`];
+		return gh(["api", ...target, ...Object.entries(values).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
 	};
 	const judge = async (number: number): Promise<void> => {
 		const look = async () => {
@@ -247,19 +251,20 @@ export const run = async (
 		};
 		// A refused merge is tried again from the start: the title, the labels or the branch may have changed.
 		for (let attempt = 1; attempt <= 3; attempt++) {
-			const { sha, branch, human, waiting } = await look();
+			const { sha, branch, open, human, waiting } = await look();
 			if (human.length) log(`#${number} needs Jason: ${human.join("; ")}`);
 			if (waiting.length) log(`#${number} waits: ${waiting.join("; ")}`);
 			if (dryRun && !human.length && !waiting.length) log(`#${number} would be merged`);
-			if (human.length && !dryRun) await verdict(sha, human);
+			// A list that protects nothing is a fault to repair, not a change to look at.
+			if (human.length && !dryRun) await verdict(sha, stale.length ? "failure" : "waiting", human, open);
 			if (human.length || waiting.length || dryRun) return;
-			await verdict(sha, []);
+			await verdict(sha, "success", [], open);
 			try {
 				// GitHub can take a few seconds to count the green check.
 				await new Promise((resolve) => setTimeout(resolve, attempt * retryMs));
 				const now = await look();
 				if (now.sha !== sha || now.human.length || now.waiting.length) {
-					await verdict(sha, now.human.length ? now.human : ["it changed just before the merge: run the gate again"]);
+					await verdict(sha, "failure", ["it changed just before the merge: run the gate again", ...now.human]);
 					log(`#${number} changed just before the merge`);
 					return;
 				}
@@ -267,7 +272,7 @@ export const run = async (
 				log(`#${number} merged`);
 			} catch (error) {
 				// Never leaves the green check behind: with it, anyone could merge later.
-				await verdict(sha, ["the automatic merge failed: run the gate again"]);
+				await verdict(sha, "failure", ["the automatic merge failed: run the gate again"]);
 				if (attempt === 3) throw error;
 				continue;
 			}

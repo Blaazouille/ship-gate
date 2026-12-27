@@ -1,4 +1,5 @@
-# Merges what passed the gate and is not reserved for Jason, and posts the check "may merge without Jason".
+# Merges what passed the gate and is not reserved for Jason, and posts the check "may merge without Jason", which stays
+# in progress while a change waits for Jason.
 # It holds a token that can write to the project, so it never checks out the project or runs its code.
 name: merge
 
