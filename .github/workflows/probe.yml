@@ -1,0 +1,20 @@
+# Temporary: removed before this pull request merges.
+name: probe
+on: pull_request
+permissions:
+  checks: write
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      R: repos/${{ github.repository }}/check-runs
+    steps:
+      - run: |
+          gh api "$R" -f name="probe: pending" -f head_sha="$SHA" -f status=in_progress -f "output[title]=Waiting for Jason" -f "output[summary]=- a reason" --jq .id
+          gh api "$R" -f name="probe: action required" -f head_sha="$SHA" -f status=completed -f conclusion=action_required -f "output[title]=Waiting for Jason" -f "output[summary]=- a reason" --jq .id
+          id=$(gh api "$R" -f name="probe: pending then green" -f head_sha="$SHA" -f status=in_progress --jq .id)
+          sleep 3
+          gh api -X PATCH "$R/$id" -f status=completed -f conclusion=success --jq .conclusion
