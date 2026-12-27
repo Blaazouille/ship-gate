@@ -240,6 +240,7 @@ describe("run", () => {
 			onMain = tree,
 			truncated = false,
 			hiddenChecks = 0,
+			earlier = [] as { id: number; name: string; status: string; conclusion: string | null; app: { slug: string } }[],
 			retryMs = 0,
 			times = [] as number[],
 		} = {},
@@ -257,7 +258,7 @@ describe("run", () => {
 			if (line.startsWith("pr view 7")) return JSON.stringify(details);
 			if (line.includes("compare/main...")) return JSON.stringify({ files, behind_by: 0 });
 			if (/commits\/\w+\/check-runs/.test(line)) {
-				const check_runs = green.map(([name, conclusion]) => ({ name, conclusion, app: { slug: app } }));
+				const check_runs = [...green.map(([name, conclusion]) => ({ name, conclusion, app: { slug: app } })), ...earlier];
 				return JSON.stringify({ check_runs, total_count: check_runs.length + hiddenChecks });
 			}
 			times.push(performance.now());
@@ -265,7 +266,8 @@ describe("run", () => {
 				if (duringWait.hold) labels.push({ name: "hold" });
 				details.headRefOid = duringWait.sha ?? "abc";
 			}
-			calls.push(args[0] === "pr" ? line : (/conclusion=\w+/.exec(line)?.[0] ?? line));
+			const state = /conclusion=\w+|status=in_progress/.exec(line)?.[0];
+			calls.push(args[0] === "pr" || !state ? line : `${/PATCH \S+ /.exec(line)?.[0] ?? ""}${state}`);
 			if (line.startsWith("pr merge") && failMerges-- > 0) {
 				if (holdAfterRefusal) labels.push({ name: "hold" });
 				throw new Error("refused");
@@ -275,7 +277,7 @@ describe("run", () => {
 		};
 		return { ...(await run(gh, () => {}, project, dryRun, retryMs)), calls };
 	};
-	const [GREEN, RED] = ["conclusion=success", "conclusion=failure"];
+	const [GREEN, RED, WAITING] = ["conclusion=success", "conclusion=failure", "status=in_progress"];
 	const merge = "pr merge 7 --squash --match-head-commit abc";
 	const cleanup = "api -X DELETE repos/{owner}/{repo}/git/refs/heads/fix/a%23b";
 	const ordinary = [file("src/x.ts")];
@@ -308,12 +310,24 @@ describe("run", () => {
 
 	it("stops when Jason puts it on hold between two attempts", async () => {
 		const { calls } = await play(ordinary, { failMerges: 1, holdAfterRefusal: true });
-		assert.deepEqual(calls, [GREEN, merge, RED, RED]);
+		assert.deepEqual(calls, [GREEN, merge, RED, WAITING]);
 	});
 
-	it("posts red and never merges what is reserved", async () => {
-		assert.deepEqual(await play([file("app/main.ts")]), { ok: true, calls: [RED] });
-		assert.deepEqual(await play(ordinary, { labels: [{ name: "hold" }] }), { ok: true, calls: [RED] });
+	it("leaves what is reserved waiting, and never merges it", async () => {
+		assert.deepEqual(await play([file("app/main.ts")]), { ok: true, calls: [WAITING] });
+		assert.deepEqual(await play(ordinary, { labels: [{ name: "hold" }] }), { ok: true, calls: [WAITING] });
+	});
+
+	it("updates the check it left waiting, and no other", async () => {
+		const check = (more = {}) => ({ id: 5, name: NO_JASON, status: "in_progress", conclusion: null, app: { slug: "github-actions" }, ...more });
+		const update = "PATCH repos/{owner}/{repo}/check-runs/5 ";
+		assert.deepEqual((await play([file("app/main.ts")], { earlier: [check()] })).calls, [update + WAITING]);
+		// Jason took the label off and ran the gate again.
+		assert.deepEqual((await play(ordinary, { earlier: [check()] })).calls, [update + GREEN, merge, cleanup]);
+		// A merge that fails afterwards leaves a red check on top of the green one.
+		assert.deepEqual((await play(ordinary, { earlier: [check()], duringWait: { hold: true } })).calls, [update + GREEN, RED]);
+		for (const other of [{ status: "completed", conclusion: "failure" }, { app: { slug: "some-agent" } }])
+			assert.deepEqual((await play([file("app/main.ts")], { earlier: [check(other)] })).calls, [WAITING]);
 	});
 
 	it("posts red when a listed path protects nothing: misspelled, moved, or a folder without its slash", async () => {

@@ -107,7 +107,9 @@ jobs:
 ```
 
 Once this file is on `main`, also require the check `may merge without Jason`, from the GitHub Actions app only. It
-is red, with the reasons, when a change waits for Jason. It turns green a few seconds before the merge.
+stays in progress, with the reasons, while a change waits for Jason: GitHub blocks the merge without showing a
+failure. It turns green a few seconds before an automatic merge, and red only when something went wrong. A command
+that waits for every check to finish, such as `gh pr checks --watch`, needs a time limit.
 
 Reserved in every project:
 
